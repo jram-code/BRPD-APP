@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { resolveRegime } from '@/lib/regimes';
+import { requireUser } from '@/lib/server/require-user';
 
 export async function POST(request: NextRequest) {
+  // Spends the Anthropic key: signed-in users only.
+  const caller = await requireUser(request);
+  if (!caller.ok) return caller.response;
   try {
     const formData = await request.formData();
     const projectBrief = formData.get('projectBrief') as string;

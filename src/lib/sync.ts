@@ -1,15 +1,16 @@
 import { db } from './db';
 import { supabase, isSupabaseConfigured } from './supabase';
-import type { Project, Inspection, CheckItem } from '@/types';
+import type { Project, Inspection, CheckItem, EvidenceFile } from '@/types';
+import { mergeRemoteItem } from './vpd/bridge';
+import { flushOutbox } from './vpd/outbox';
+import { isOnline } from './sync-online';
 
 export type SyncStatus = 'idle' | 'syncing' | 'error' | 'offline';
 
 let syncInProgress = false;
 let tablesVerified = false;
 
-export function isOnline(): boolean {
-  return typeof navigator !== 'undefined' ? navigator.onLine : false;
-}
+export { isOnline };
 
 async function verifyTablesExist(): Promise<boolean> {
   if (tablesVerified) return true;
@@ -32,6 +33,11 @@ export async function syncAll(): Promise<{ success: boolean; error?: string }> {
   if (!isSupabaseConfigured() || !isOnline() || syncInProgress) {
     return { success: false, error: 'Not available' };
   }
+
+  // Tables are locked to signed-in users: without a session there is nothing
+  // to sync (local work stays queued on the device).
+  const { data: auth } = await supabase.auth.getSession();
+  if (!auth.session) return { success: false, error: 'Not signed in' };
 
   syncInProgress = true;
 
@@ -65,6 +71,10 @@ export async function syncAll(): Promise<{ success: boolean; error?: string }> {
     if (failures > 0) {
       console.warn(`Sync: ${failures} items failed to sync`);
     }
+
+    // Then send signed-off actions / status changes to Virtual PD. After the
+    // queue, so the rows exist in Supabase before the relay updates them.
+    await flushOutbox().catch((e) => console.warn('Virtual PD outbox:', e));
 
     // Pull remote changes
     await pullRemoteChanges();
@@ -135,9 +145,10 @@ async function pullRemoteChanges(): Promise<void> {
   if (remoteItems) {
     for (const rc of remoteItems) {
       const local = await db.checkItems.get(rc.id);
-      if (!local || new Date(rc.updated_at) > new Date(local.updatedAt)) {
-        await db.checkItems.put(mapFromSupabaseCheckItem(rc));
-      }
+      // Inspector fields follow updated_at; Virtual PD close-out fields follow
+      // vpd_revision (see mergeRemoteItem).
+      const merged = mergeRemoteItem(local, mapFromSupabaseCheckItem(rc));
+      if (merged) await db.checkItems.put(merged);
     }
   }
 }
@@ -182,11 +193,17 @@ function mapToSupabase(table: string, data: Record<string, unknown>): Record<str
         site_contact: data.siteContact,
         weather: data.weather,
         notes: data.notes,
-        next_visit_date: data.nextVisitDate,
+        next_visit_date: data.nextVisitDate || null,
+        title: data.title ?? null,
+        signed_off_at: data.signedOffAt ?? null,
+        signed_off_by: data.signedOffBy ?? null,
         updated_at: data.updatedAt,
       };
     case 'check_items':
     case 'checkItems':
+      // Inspector-owned columns only. The Virtual PD close-out columns are
+      // written by the server (webhook / relay) and are never sent from the
+      // device, so a stale device cannot overwrite a closure.
       return {
         ...base,
         inspection_id: data.inspectionId,
@@ -196,6 +213,10 @@ function mapToSupabase(table: string, data: Record<string, unknown>): Record<str
         status: data.status,
         notes: data.notes,
         priority: data.priority,
+        action_id: data.actionId ?? null,
+        due_date: data.dueDate || null,
+        required_verification: data.requiredVerification ?? '',
+        bridge_revision: data.bridgeRevision ?? 0,
         updated_at: data.updatedAt,
       };
     case 'photos':
@@ -248,13 +269,16 @@ function mapFromSupabaseInspection(ri: any): Inspection {
     weather: ri.weather || '',
     notes: ri.notes || '',
     nextVisitDate: ri.next_visit_date || '',
+    title: ri.title || undefined,
+    signedOffAt: ri.signed_off_at || undefined,
+    signedOffBy: ri.signed_off_by || undefined,
     createdAt: ri.created_at,
     updatedAt: ri.updated_at,
     synced: true,
   };
 }
 
-function mapFromSupabaseCheckItem(rc: any): CheckItem {
+export function mapFromSupabaseCheckItem(rc: any): CheckItem {
   return {
     id: rc.id,
     inspectionId: rc.inspection_id,
@@ -266,6 +290,22 @@ function mapFromSupabaseCheckItem(rc: any): CheckItem {
     priority: rc.priority || false,
     updatedAt: rc.updated_at,
     synced: true,
+    actionId: rc.action_id || undefined,
+    dueDate: rc.due_date || undefined,
+    requiredVerification: rc.required_verification || undefined,
+    bridgeRevision: rc.bridge_revision || undefined,
+    externalQueryId: rc.external_query_id || undefined,
+    vpdRevision: rc.vpd_revision || undefined,
+    vpdStatus: rc.vpd_status || undefined,
+    vpdPermalink: rc.vpd_permalink || undefined,
+    evidenceUrls: Array.isArray(rc.evidence_urls) && rc.evidence_urls.length ? rc.evidence_urls : undefined,
+    evidenceFiles: Array.isArray(rc.evidence_files) && rc.evidence_files.length ? (rc.evidence_files as EvidenceFile[]) : undefined,
+    closeOutNote: rc.close_out_note || undefined,
+    closeOutBy: rc.close_out_by || undefined,
+    decisionNote: rc.decision_note || undefined,
+    closedAt: rc.closed_at || undefined,
+    closedBy: rc.closed_by || undefined,
+    closureSource: rc.closure_source || undefined,
   };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */

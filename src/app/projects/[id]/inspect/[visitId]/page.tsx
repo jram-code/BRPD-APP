@@ -6,6 +6,7 @@ import { Header } from '@/components/Header';
 import { ProgressBar } from '@/components/ProgressBar';
 import { FilterBar } from '@/components/FilterBar';
 import { CheckItemRow } from '@/components/CheckItemRow';
+import { SignOffSheet } from '@/components/SignOffSheet';
 import { db, saveInspection, getCheckItems, getPhotos } from '@/lib/db';
 import type { Project, Inspection, CheckItem, FilterMode, Photo } from '@/types';
 
@@ -32,6 +33,8 @@ export default function InspectionPage() {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [loading, setLoading] = useState(true);
+  const [showSignOff, setShowSignOff] = useState(false);
+  const [signOffMsg, setSignOffMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const p = await db.projects.get(projectId);
@@ -232,6 +235,12 @@ export default function InspectionPage() {
                     ℹ️
                   </button>
                   <button
+                    onClick={() => setShowSignOff(true)}
+                    className="tap-target bg-white/15 text-white px-3 py-1.5 rounded text-sm font-medium"
+                  >
+                    {inspection?.signedOffAt ? 'Signed off ✓' : 'Sign off'}
+                  </button>
+                  <button
                     onClick={() => router.push(`/projects/${projectId}/inspect/${visitId}/report`)}
                     className="tap-target bg-orange text-white px-3 py-1.5 rounded text-sm font-medium"
                   >
@@ -410,6 +419,26 @@ export default function InspectionPage() {
         </div>
       )}
 
+      {(signOffMsg || inspection?.signedOffAt) && (
+        <div className="bg-green-50 border-b border-green-200 px-4 py-2 text-xs text-green-900 flex items-center gap-2">
+          <span className="flex-1">
+            {signOffMsg || `Signed off ${new Date(inspection!.signedOffAt!).toLocaleString('en-GB')}${inspection?.signedOffBy ? ` by ${inspection.signedOffBy}` : ''}.`}
+          </span>
+          {signOffMsg && <button onClick={() => setSignOffMsg(null)} className="text-green-700">✕</button>}
+        </div>
+      )}
+
+      {showSignOff && project && inspection && (
+        <SignOffSheet
+          project={project}
+          inspection={inspection}
+          items={items}
+          photos={photos}
+          onClose={() => setShowSignOff(false)}
+          onDone={async (m) => { setShowSignOff(false); setSignOffMsg(m); await load(); }}
+        />
+      )}
+
       <ProgressBar
         items={items}
         onFilterNonCompliant={() => setFilter('non-compliant')}
@@ -465,6 +494,7 @@ export default function InspectionPage() {
                     <CheckItemRow
                       key={item.id}
                       item={item}
+                      project={project}
                       onUpdate={handleItemUpdate}
                     />
                   ))}

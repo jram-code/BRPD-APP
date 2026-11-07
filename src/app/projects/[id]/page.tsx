@@ -7,6 +7,7 @@ import { db, saveInspection, saveCheckItem } from '@/lib/db';
 import type { Project, Inspection, CheckItem } from '@/types';
 import { v4 as uuidv4 } from 'uuid';
 import { resolveRegime } from '@/lib/regimes';
+import { carryForwardBridge } from '@/lib/vpd/bridge';
 
 export default function ProjectDetailPage() {
   const router = useRouter();
@@ -89,6 +90,8 @@ export default function ProjectDetailPage() {
         priority: prev ? prev.priority : false,
         updatedAt: now,
         synced: false,
+        // An action still open in Virtual PD stays the same action (one query).
+        ...carryForwardBridge(prev),
       };
       await saveCheckItem(item);
     }
@@ -178,6 +181,13 @@ export default function ProjectDetailPage() {
             className="tap-target bg-white text-navy border border-navy py-3 px-4 rounded-lg text-sm font-medium"
           >
             Export Config
+          </button>
+          <button
+            onClick={() => router.push(`/projects/${projectId}/settings`)}
+            className="tap-target bg-white text-navy border border-navy py-3 px-4 rounded-lg text-sm font-medium"
+            title="Project settings: Virtual PD link"
+          >
+            {project.config.vpd ? 'Virtual PD ✓' : 'Settings'}
           </button>
         </div>
 

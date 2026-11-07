@@ -1,5 +1,5 @@
 import Dexie, { type Table } from 'dexie';
-import type { Project, Inspection, CheckItem, Photo, SyncQueueItem } from '@/types';
+import type { Project, Inspection, CheckItem, Photo, SyncQueueItem, OutboxItem } from '@/types';
 
 class BRPDDatabase extends Dexie {
   projects!: Table<Project, string>;
@@ -7,6 +7,7 @@ class BRPDDatabase extends Dexie {
   checkItems!: Table<CheckItem, string>;
   photos!: Table<Photo, string>;
   syncQueue!: Table<SyncQueueItem, number>;
+  outbox!: Table<OutboxItem, number>;
 
   constructor() {
     super('brpd-inspector');
@@ -17,6 +18,13 @@ class BRPDDatabase extends Dexie {
       checkItems: 'id, inspectionId, ref, section, status, synced',
       photos: 'id, checkItemId, inspectionId, itemRef, synced',
       syncQueue: '++id, table, recordId, createdAt',
+    });
+
+    // v2: Virtual PD bridge. actionId indexes an action across visits; the
+    // outbox holds signed-off pushes and status patches until there is signal.
+    this.version(2).stores({
+      checkItems: 'id, inspectionId, ref, section, status, synced, actionId',
+      outbox: '++id, status, nextAttemptAt, inspectionId, createdAt',
     });
   }
 }

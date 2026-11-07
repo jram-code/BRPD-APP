@@ -1,18 +1,28 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-import type { CheckItem, CheckStatus, Photo } from '@/types';
+import type { CheckItem, CheckStatus, Photo, Project } from '@/types';
 import { saveCheckItem } from '@/lib/db';
 import { processAndSavePhoto, removePhoto, getThumbnailDataUrl } from '@/lib/photos';
 import { getItemPhotos } from '@/lib/photos';
+import { actionCell, isTerminal } from '@/lib/vpd/bridge';
+import { inspectorPatch } from '@/lib/vpd/outbox';
 
 interface CheckItemRowProps {
   item: CheckItem;
+  project?: Project | null;
   onUpdate: (updated: CheckItem) => void;
 }
 
+const TONE: Record<string, string> = {
+  red: 'bg-red-50 text-red-800 border-red-200',
+  green: 'bg-green-50 text-green-800 border-green-200',
+  blue: 'bg-blue-50 text-blue-800 border-blue-200',
+  amber: 'bg-amber-50 text-amber-900 border-amber-200',
+  grey: 'bg-gray-50 text-gray-700 border-gray-200',
+};
 
-export function CheckItemRow({ item, onUpdate }: CheckItemRowProps) {
+export function CheckItemRow({ item, project, onUpdate }: CheckItemRowProps) {
   const [notes, setNotes] = useState(item.notes);
   const [photos, setPhotos] = useState<Photo[]>([]);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
@@ -76,6 +86,25 @@ export function CheckItemRow({ item, onUpdate }: CheckItemRowProps) {
     setLightboxPhoto(null);
   }
 
+  // Inspector closes (verified on site) or re-opens an action already sent to
+  // Virtual PD. Queued offline-first; the observed status is not changed.
+  async function inspectorClose(action: 'inspector_closed' | 'reopened') {
+    if (!project) return;
+    const note = window.prompt(
+      action === 'inspector_closed'
+        ? `Close ${item.ref} as verified by you. What did you verify?`
+        : `Re-open ${item.ref}? Say why (optional).`,
+      action === 'inspector_closed' ? 'Verified on site: ' : '',
+    );
+    if (note === null) return;
+    if (action === 'inspector_closed' && !note.replace('Verified on site:', '').trim()) return;
+    const updated = await inspectorPatch({ project, item, action, note: note.trim() });
+    onUpdate(updated);
+  }
+
+  const bridged = !!(item.externalQueryId || item.vpdStatus);
+  const cell = bridged ? actionCell(item) : null;
+
   const statusBg =
     item.status === 'pass'
       ? 'bg-green-50'
@@ -136,6 +165,32 @@ export function CheckItemRow({ item, onUpdate }: CheckItemRowProps) {
               </div>
               <p className="text-sm text-dark-grey mt-0.5 leading-snug">{item.text}</p>
             </div>
+
+            {/* Virtual PD close-out state */}
+            {cell && (
+              <div className={`mt-2 border rounded-lg px-2 py-1.5 text-xs ${TONE[cell.tone]}`}>
+                <div className="flex items-start gap-2">
+                  <span className="flex-1">
+                    <span className="font-medium">Virtual PD:</span> {cell.text}
+                    {item.dueDate && !isTerminal(item.vpdStatus) && <> · due {new Date(item.dueDate).toLocaleDateString('en-GB')}</>}
+                  </span>
+                  {item.vpdPermalink && (
+                    <a href={item.vpdPermalink} target="_blank" rel="noreferrer" className="underline flex-shrink-0">Open</a>
+                  )}
+                </div>
+                {item.closeOutNote && <p className="mt-1 text-gray-700">Contractor: {item.closeOutNote}{item.closeOutBy ? ` (${item.closeOutBy})` : ''}</p>}
+                {project?.config.vpd && item.externalQueryId && (
+                  <div className="mt-1 flex gap-3">
+                    {!isTerminal(item.vpdStatus) && (
+                      <button onClick={() => inspectorClose('inspector_closed')} className="underline">Mark closed (verified)</button>
+                    )}
+                    {item.vpdStatus === 'closed' && item.closureSource === 'inspector' && (
+                      <button onClick={() => inspectorClose('reopened')} className="underline">Re-open</button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Notes - always visible */}
             <textarea

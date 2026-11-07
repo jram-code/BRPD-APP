@@ -2,6 +2,8 @@
 
 import Link from 'next/link';
 import { SyncIndicator } from './SyncIndicator';
+import { signOut } from './AuthGate';
+import { isSupabaseConfigured } from '@/lib/supabase';
 
 interface HeaderProps {
   title?: string;
@@ -32,6 +34,14 @@ export function Header({ title = 'BRPD Inspector', backHref, actions }: HeaderPr
         <div className="flex items-center gap-2">
           <SyncIndicator />
           {actions}
+          {!backHref && isSupabaseConfigured() && (
+            <button
+              onClick={() => { if (confirm('Sign out? Unsynced changes stay on this device and sync when you sign back in.')) signOut(); }}
+              className="tap-target text-white/70 hover:text-white text-xs"
+            >
+              Sign out
+            </button>
+          )}
         </div>
       </div>
       <div className="h-1 bg-orange" />

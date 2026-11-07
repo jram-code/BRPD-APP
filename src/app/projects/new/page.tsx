@@ -7,6 +7,7 @@ import { saveProject } from '@/lib/db';
 import type { Project, ProjectConfig, RegimeId, TemplateSection, TemplateItem } from '@/types';
 import { v4 as uuidv4 } from 'uuid';
 import { DEFAULT_REGIME, REGIME_REGISTRY, resolveRegime } from '@/lib/regimes';
+import { authFetch } from '@/lib/auth-client';
 
 interface UploadedFile {
   file: File;
@@ -74,7 +75,7 @@ export default function NewProjectPage() {
 
       setProgress(`Analysing documents and generating ${resolveRegime(regime).label} checklist...`);
 
-      const response = await fetch('/api/generate-checklist', {
+      const response = await authFetch('/api/generate-checklist', {
         method: 'POST',
         body: formData,
       });
