@@ -33,7 +33,13 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON projects, inspections, check_items, phot
 
 -- Inspection photos: private bucket, signed-in users only. (The app shows
 -- photos from the device; nothing relies on the public URL.)
-UPDATE storage.buckets SET public = false WHERE id = 'inspection-photos';
+-- The app uploads to 'inspection-photos', but the project only had an empty,
+-- public bucket named 'Inspection Photos' (checked 07/11/2026), so uploads
+-- would have failed. Create the one the app uses, private, and make the old
+-- one private too.
+INSERT INTO storage.buckets (id, name, public) VALUES ('inspection-photos', 'inspection-photos', false)
+  ON CONFLICT (id) DO UPDATE SET public = false;
+UPDATE storage.buckets SET public = false WHERE id IN ('inspection-photos', 'Inspection Photos');
 DROP POLICY IF EXISTS "Signed-in users: inspection photos" ON storage.objects;
 CREATE POLICY "Signed-in users: inspection photos" ON storage.objects
   FOR ALL TO authenticated
