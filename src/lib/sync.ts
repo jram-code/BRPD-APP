@@ -1,5 +1,5 @@
 import { db } from './db';
-import { supabase, isSupabaseConfigured } from './supabase';
+import { supabase, isSupabaseConfigured, ensureAuth } from './supabase';
 import type { Project, Inspection, CheckItem } from '@/types';
 
 export type SyncStatus = 'idle' | 'syncing' | 'error' | 'offline';
@@ -36,6 +36,13 @@ export async function syncAll(): Promise<{ success: boolean; error?: string }> {
   syncInProgress = true;
 
   try {
+    // Sign in anonymously once so RLS policies bound to the `authenticated`
+    // role accept our writes. Without this, every push is silently denied.
+    const authed = await ensureAuth();
+    if (!authed) {
+      return { success: false, error: 'Supabase sign-in failed' };
+    }
+
     // Verify Supabase tables exist before attempting sync
     const tablesReady = await verifyTablesExist();
     if (!tablesReady) {
