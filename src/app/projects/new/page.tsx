@@ -2,6 +2,7 @@
 
 import { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
+import { upload } from '@vercel/blob/client';
 import { Header } from '@/components/Header';
 import { saveProject } from '@/lib/db';
 import type { Project, ProjectConfig, RegimeId, TemplateSection, TemplateItem } from '@/types';
@@ -61,22 +62,35 @@ export default function NewProjectPage() {
     setError('');
     setGenerating(true);
     setStep('generating');
-    setProgress('Uploading documents...');
 
     try {
-      const formData = new FormData();
-      formData.append('projectBrief', projectBrief);
-      formData.append('regime', regime);
+      const uploaded: { url: string; contentType: string; name: string }[] = [];
 
-      for (const { file } of files) {
-        formData.append('files', file);
+      for (let i = 0; i < files.length; i++) {
+        const { file } = files[i];
+        setProgress(`Uploading document ${i + 1} of ${files.length}: ${file.name}`);
+        const blob = await upload(file.name, file, {
+          access: 'public',
+          handleUploadUrl: '/api/upload-url',
+          contentType: file.type || undefined,
+        });
+        uploaded.push({
+          url: blob.url,
+          contentType: file.type || 'application/octet-stream',
+          name: file.name,
+        });
       }
 
       setProgress(`Analysing documents and generating ${resolveRegime(regime).label} checklist...`);
 
       const response = await fetch('/api/generate-checklist', {
         method: 'POST',
-        body: formData,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          regime,
+          projectBrief,
+          files: uploaded,
+        }),
       });
 
       const data = await response.json();

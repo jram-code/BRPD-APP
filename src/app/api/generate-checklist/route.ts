@@ -1,29 +1,53 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
+import { del } from '@vercel/blob';
 import { resolveRegime } from '@/lib/regimes';
 
+interface UploadedBlob {
+  url: string;
+  contentType: string;
+  name: string;
+}
+
+interface GenerateRequestBody {
+  regime?: string;
+  projectBrief?: string;
+  files?: UploadedBlob[];
+}
+
+const TEXT_CONTENT_TYPES = new Set([
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'text/csv',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+]);
+
 export async function POST(request: NextRequest) {
+  let body: GenerateRequestBody;
   try {
-    const formData = await request.formData();
-    const projectBrief = formData.get('projectBrief') as string;
-    const regimeId = formData.get('regime') as string | null;
-    const regime = resolveRegime(regimeId);
-    const files = formData.getAll('files') as File[];
+    body = (await request.json()) as GenerateRequestBody;
+  } catch {
+    return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 });
+  }
 
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { error: 'Server is missing ANTHROPIC_API_KEY. Set it on the Vercel project.' },
-        { status: 500 }
-      );
-    }
+  const { projectBrief, regime: regimeId, files = [] } = body;
+  const regime = resolveRegime(regimeId ?? null);
+  const blobToken = process.env.BLOB_READ_WRITE_TOKEN;
 
-    const client = new Anthropic({ apiKey });
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return NextResponse.json(
+      { error: 'Server is missing ANTHROPIC_API_KEY. Set it on the Vercel project.' },
+      { status: 500 },
+    );
+  }
 
-    // Build content array with text and documents
+  const client = new Anthropic({ apiKey });
+
+  try {
     const content: Anthropic.Messages.ContentBlockParam[] = [];
 
-    // Add project brief if provided
     if (projectBrief) {
       content.push({
         type: 'text',
@@ -31,12 +55,16 @@ export async function POST(request: NextRequest) {
       });
     }
 
-    // Process uploaded files
     for (const file of files) {
-      const bytes = await file.arrayBuffer();
-      const base64 = Buffer.from(bytes).toString('base64');
+      const res = await fetch(file.url);
+      if (!res.ok) {
+        throw new Error(`Failed to fetch uploaded file ${file.name}: ${res.status}`);
+      }
+      const buf = Buffer.from(await res.arrayBuffer());
+      const base64 = buf.toString('base64');
+      const contentType = file.contentType || 'application/octet-stream';
 
-      if (file.type === 'application/pdf') {
+      if (contentType === 'application/pdf') {
         content.push({
           type: 'document',
           source: {
@@ -45,8 +73,8 @@ export async function POST(request: NextRequest) {
             data: base64,
           },
         } as unknown as Anthropic.Messages.ContentBlockParam);
-      } else if (file.type.startsWith('image/')) {
-        const mediaType = file.type as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
+      } else if (contentType.startsWith('image/')) {
+        const mediaType = contentType as 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp';
         content.push({
           type: 'image',
           source: {
@@ -55,25 +83,16 @@ export async function POST(request: NextRequest) {
             data: base64,
           },
         });
-      } else if (
-        file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
-        file.type === 'application/vnd.ms-excel' ||
-        file.type === 'text/csv' ||
-        file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      ) {
-        // For Excel/CSV/Word, read as text where possible
-        const text = await file.text();
+      } else if (TEXT_CONTENT_TYPES.has(contentType)) {
         content.push({
           type: 'text',
-          text: `FILE: ${file.name}\n\n${text}`,
+          text: `FILE: ${file.name}\n\n${buf.toString('utf-8')}`,
         });
       } else {
-        // Try as text for other file types
         try {
-          const text = await file.text();
           content.push({
             type: 'text',
-            text: `FILE: ${file.name}\n\n${text}`,
+            text: `FILE: ${file.name}\n\n${buf.toString('utf-8')}`,
           });
         } catch {
           // Skip files we can't read
@@ -93,38 +112,45 @@ export async function POST(request: NextRequest) {
       text: `\n\nBased on the above documents, generate a site-specific ${regime.label} inspection checklist. Return ONLY valid JSON matching the required structure. No markdown, no code blocks, just raw JSON.`,
     });
 
-    const response = await client.messages
-      .stream({
-        model: 'claude-sonnet-5-5',
-        max_tokens: 32000,
-        system: regime.systemPrompt,
-        messages: [{ role: 'user', content }],
-      })
-      .finalMessage();
+    try {
+      const response = await client.messages
+        .stream({
+          model: 'claude-sonnet-5-5',
+          max_tokens: 32000,
+          system: regime.systemPrompt,
+          messages: [{ role: 'user', content }],
+        })
+        .finalMessage();
 
-    // Extract text from response
-    const responseText = response.content
-      .filter((block): block is Anthropic.Messages.TextBlock => block.type === 'text')
-      .map((block) => block.text)
-      .join('');
+      const responseText = response.content
+        .filter((block): block is Anthropic.Messages.TextBlock => block.type === 'text')
+        .map((block) => block.text)
+        .join('');
 
-    // Parse JSON from response (handle potential markdown wrapping)
-    let jsonStr = responseText.trim();
-    if (jsonStr.startsWith('```')) {
-      jsonStr = jsonStr.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
+      let jsonStr = responseText.trim();
+      if (jsonStr.startsWith('```')) {
+        jsonStr = jsonStr.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
+      }
+
+      const checklist = JSON.parse(jsonStr);
+
+      return NextResponse.json({
+        success: true,
+        checklist,
+        regime: regime.id,
+        usage: {
+          inputTokens: response.usage.input_tokens,
+          outputTokens: response.usage.output_tokens,
+        },
+      });
+    } finally {
+      // Always clean up uploaded blobs — don't leak storage on either success or failure.
+      if (blobToken && files.length > 0) {
+        await Promise.allSettled(
+          files.map((f) => del(f.url, { token: blobToken })),
+        );
+      }
     }
-
-    const checklist = JSON.parse(jsonStr);
-
-    return NextResponse.json({
-      success: true,
-      checklist,
-      regime: regime.id,
-      usage: {
-        inputTokens: response.usage.input_tokens,
-        outputTokens: response.usage.output_tokens,
-      },
-    });
   } catch (error: unknown) {
     console.error('Generate checklist error:', error);
     const message = error instanceof Error ? error.message : 'Failed to generate checklist';

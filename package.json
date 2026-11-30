@@ -11,6 +11,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.80.0",
     "@supabase/supabase-js": "^2.100.0",
+    "@vercel/blob": "^0.27.3",
     "dexie": "^4.3.0",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.7",
